@@ -1,0 +1,37 @@
+diff --git a/node_modules/@tanstack/start-static-server-functions/dist/esm/staticFunctionMiddleware.js b/node_modules/@tanstack/start-static-server-functions/dist/esm/staticFunctionMiddleware.js
+index c6fecf9..890f2a4 100644
+--- a/node_modules/@tanstack/start-static-server-functions/dist/esm/staticFunctionMiddleware.js
++++ b/node_modules/@tanstack/start-static-server-functions/dist/esm/staticFunctionMiddleware.js
+@@ -57,7 +57,14 @@ var fetchItem = async ({ data, functionId }) => {
+ 		hash: jsonToFilenameSafeString(data)
+ 	});
+ 	let result = staticClientCache?.get(url);
+-	result = await fetch(url, { method: "GET" }).then((r) => r.json()).then((d) => fromJSON(d, { plugins: getDefaultSerovalPlugins() }));
++	// PATCHED — https://github.com/TanStack/router/issues/7630
++	// Upstream calls `r.json()` on whatever comes back. A payload the build never wrote is
++	// answered by the app's own catch-all as HTML, so this threw `Unexpected token '<'` and
++	// took the navigation with it. Both checks are needed: the shell can arrive as a 200.
++	const response = await fetch(url, { method: "GET" });
++	if (!response.ok) return void 0;
++	if (!response.headers.get("content-type")?.includes("application/json")) return void 0;
++	result = fromJSON(await response.json(), { plugins: getDefaultSerovalPlugins() });
+ 	return result;
+ };
+ var staticFunctionMiddleware = createMiddleware({ type: "function" }).client(async (ctx) => {
+@@ -76,6 +83,16 @@ var staticFunctionMiddleware = createMiddleware({ type: "function" }).client(asy
+ 	}
+ 	return ctx.next();
+ }).server(async (ctx) => {
++	// PATCHED — https://github.com/TanStack/router/issues/6787
++	// "Static server functions are executed at build time" is the whole contract, but upstream
++	// runs the handler on every live request too. Only the build sets TSS_CLIENT_OUTPUT_DIR, so
++	// a call arriving without it is a request for an address the build never rendered: answer
++	// nothing and let the route decide, rather than execute a handler that was never meant to
++	// run at request time.
++	if (process.env.NODE_ENV === "production" && !process.env.TSS_CLIENT_OUTPUT_DIR) return {
++		result: void 0,
++		context: ctx.context
++	};
+ 	const response = await ctx.next();
+ 	if (process.env.NODE_ENV === "production" && process.env.TSS_CLIENT_OUTPUT_DIR) await addItemToCache({
+ 		functionId: ctx.serverFnMeta.id,
